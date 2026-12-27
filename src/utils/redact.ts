@@ -22,9 +22,14 @@ export function redactDeep<T>(value: T): T {
   if (typeof value === "string") return redact(value) as T;
   if (Array.isArray(value)) return value.map((v) => redactDeep(v)) as T;
   if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactDeep(v);
+      // JSON field names can contain credentials. Keep all values when keys collide.
+      const label = redact(k);
+      let key = label;
+      let suffix = 2;
+      while (key in out) key = `${label} (${suffix++})`;
+      out[key] = redactDeep(v);
     }
     return out as T;
   }

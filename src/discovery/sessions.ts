@@ -2,6 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readJsonlLines } from "../parser/jsonl-stream.js";
+import { redact } from "../utils/redact.js";
 import {
   claudeProjectsRoot,
   decodeProjectDir,
@@ -29,7 +30,7 @@ interface ClaudeLine {
 
 const TITLE_SCAN_LIMIT = 80; // lines
 
-async function deriveTitle(filePath: string): Promise<{
+async function deriveTitle(filePath: string, redactTitles = false): Promise<{
   title?: string;
   firstUserMessage?: string;
 }> {
@@ -68,6 +69,11 @@ async function deriveTitle(filePath: string): Promise<{
     if (++scanned >= TITLE_SCAN_LIMIT && (aiTitle || firstUser)) break;
     if (scanned >= TITLE_SCAN_LIMIT * 4) break;
   }
+  // Match against the full value before shortening it for the picker.
+  if (redactTitles) {
+    if (aiTitle) aiTitle = redact(aiTitle);
+    if (firstUser) firstUser = redact(firstUser);
+  }
   return {
     title: aiTitle ?? (firstUser ? truncate(firstUser, 80) : undefined),
     firstUserMessage: firstUser,
@@ -82,6 +88,7 @@ function truncate(s: string, n: number): string {
 export async function listSessions(opts?: {
   root?: string;
   withTitles?: boolean;
+  redactTitles?: boolean;
 }): Promise<SessionSummary[]> {
   const root = opts?.root ?? claudeProjectsRoot();
   if (!existsSync(root)) return [];
@@ -122,7 +129,7 @@ export async function listSessions(opts?: {
     await Promise.all(
       out.map(async (s) => {
         try {
-          const t = await deriveTitle(s.filePath);
+          const t = await deriveTitle(s.filePath, opts.redactTitles);
           s.title = t.title;
           s.firstUserMessage = t.firstUserMessage;
         } catch {

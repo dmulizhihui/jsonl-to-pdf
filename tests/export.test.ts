@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { link, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -35,6 +35,70 @@ function assertPdf(bytes: Buffer) {
   assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
   assert.match(bytes.subarray(-16).toString(), /%%EOF\s*$/);
 }
+
+test("CLI sharing flags produce the same PDFs as omitting the private blocks at source", async (t) => {
+  const { dir, convert } = await fixture(t);
+  const render = async (thinking: boolean, child: boolean, ...flags: string[]) => {
+    const id = child ? "first" : "second";
+    const line = (marker: string) => JSON.stringify({
+      type: "assistant", sessionId: id,
+      message: { role: "assistant", content: [
+        ...(thinking ? [{ type: "thinking", thinking: "Private " + marker }] : []),
+        { type: "text", text: marker },
+      ] },
+    });
+    const title = JSON.stringify({ type: "ai-title", aiTitle: "Synthetic session" });
+    await writeFile(join(dir, id + ".jsonl"), title + "\n" + line("Answer"));
+    if (child) {
+      const sub = join(dir, id, "subagents");
+      await mkdir(sub, { recursive: true });
+      await writeFile(join(sub, "agent.jsonl"), line("Child"));
+    }
+    const { stdout } = await convert("convert", id + ".jsonl", ...flags, "-o", "-");
+    assertPdf(stdout);
+    return stdout;
+  };
+  // The renderer derives PDF metadata from the fixture, so byte comparison
+  // covers both the compressed pages and the document info without a PDF parser.
+  const full = await render(true, true);
+  const noThinking = await render(false, true);
+  const noChildren = await render(true, false);
+  const answerOnly = await render(false, false);
+  assert.ok(!full.equals(noThinking) && !full.equals(noChildren));
+  assert.ok(!answerOnly.equals(noThinking) && !answerOnly.equals(noChildren));
+  assert.ok((await render(true, true, "--no-thinking")).equals(noThinking));
+  assert.ok((await render(true, true, "--compact")).equals(noThinking));
+  assert.ok((await render(true, true, "--no-subagents")).equals(noChildren));
+  assert.ok((await render(true, true, "--subagents-mode", "none")).equals(noChildren));
+  assert.ok((await render(true, true, "--no-thinking", "--no-subagents", "--subagents-mode", "appendix")).equals(answerOnly));
+  const appendix = await render(false, true, "--subagents-mode", "appendix");
+  assert.ok(!appendix.equals(answerOnly));
+  assert.ok((await render(true, true, "--no-thinking", "--subagents-mode", "appendix")).equals(appendix));
+  await assert.rejects(convert("first.jsonl", "--subagents-mode", "off", "-o", "-"), { code: 2 });
+});
+
+test("redaction covers PDF metadata, pages, generated filename and progress messages", async (t) => {
+  const { dir, convert } = await fixture(t);
+  const marker = "ghp_" + "SyntheticMarker".repeat(2);
+  const file = marker + ".jsonl";
+  const session = (value: string) => [
+    { type: "ai-title", aiTitle: "Review " + value },
+    { type: "user", sessionId: "test", cwd: "/" + value, gitBranch: value,
+      message: { role: "user", content: value } },
+    { type: "assistant", message: { role: "assistant", model: value, content: "Done" } },
+  ].map((line) => JSON.stringify(line)).join("\n");
+  await writeFile(join(dir, file), session(marker));
+  const { stdout, stderr } = await convert(file, "--redact");
+  assert.ok(!stdout.includes(marker) && !stderr.includes(marker));
+  const path = stdout.toString().trim();
+  assert.match(basename(path), /redacted/);
+  const result = await readFile(path);
+  assertPdf(result);
+  assert.ok(!result.includes(marker));
+  await writeFile(join(dir, "control.jsonl"), session("[redacted:github-token]"));
+  const control = await convert("control.jsonl", "--output=-");
+  assert.ok(result.equals(control.stdout));
+});
 
 test("the documented stdout forms emit only PDF bytes and leave no file behind", async (t) => {
   const { dir, convert } = await fixture(t);
