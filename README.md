@@ -4,7 +4,6 @@
 
 [![npm](https://img.shields.io/npm/v/jsonl-to-pdf.svg)](https://www.npmjs.com/package/jsonl-to-pdf)
 [![downloads](https://img.shields.io/npm/dm/jsonl-to-pdf.svg)](https://www.npmjs.com/package/jsonl-to-pdf)
-[![release](https://img.shields.io/github/v/release/marius-bughiu/jsonl-to-pdf)](https://github.com/marius-bughiu/jsonl-to-pdf/releases)
 [![license](https://img.shields.io/npm/l/jsonl-to-pdf.svg)](./LICENSE)
 
 Every conversation you have with Claude Code lives as a `.jsonl` file deep inside `~/.claude/projects/`. **`jsonl-to-pdf`** turns those into PDFs you can read, share, archive, attach to a PR, or hand to a teammate over Slack.
@@ -22,37 +21,32 @@ That's it. Pick a session, get a PDF. Sub-agents nested inline, code blocks rend
 
 ---
 
-## Try it without installing
+## Make your first PDF
+
+On macOS, Linux or Windows, use [Node.js](https://nodejs.org/) 18 or newer with npm. Run this command to check that the CLI starts without opening any conversations. The first run may prompt you to download [jsonl-to-pdf from npm](https://www.npmjs.com/package/jsonl-to-pdf).
 
 ```bash
-# npx (Node)
-npx jsonl-to-pdf
-
-# bunx (Bun)
-bunx jsonl-to-pdf
-
-# pnpm
-pnpm dlx jsonl-to-pdf
+npx jsonl-to-pdf --help
 ```
 
-That'll drop you straight into the interactive picker — no global install, no `package.json`. Same flags work: `npx jsonl-to-pdf convert session.jsonl --dark`.
-
-## Install
+Run `npx jsonl-to-pdf` to pick a Claude Code session. If you already have a log, replace `session.jsonl` with its path and choose a new output filename.
 
 ```bash
-# npm
-npm i -g jsonl-to-pdf
-
-# bun
-bun i -g jsonl-to-pdf
-
-# or grab a standalone binary (no Node, no npm)
-# macOS / Linux:
-curl -fsSL https://github.com/marius-bughiu/jsonl-to-pdf/releases/latest/download/install.sh | sh
-# Windows: download jsonl-to-pdf-win-x64.exe from the latest release
+npx jsonl-to-pdf convert session.jsonl -o session.pdf
 ```
 
-The binaries on GitHub Releases are built with `bun build --compile` — single-file executables, no runtime required.
+> Version 1.0.3 can overwrite existing files and include content you asked to hide. Keep the original log separate and review the PDF before sharing.
+
+You can also launch the picker with `bunx jsonl-to-pdf` or `pnpm dlx jsonl-to-pdf`.
+
+## Install for regular use
+
+```bash
+npm install --global jsonl-to-pdf
+j2pdf --help
+```
+
+The package installs both `jsonl-to-pdf` and its short alias `j2pdf`. Either name works in the examples below.
 
 ---
 
