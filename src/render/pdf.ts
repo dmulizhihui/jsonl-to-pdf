@@ -1,5 +1,6 @@
 import { createWriteStream } from "node:fs";
-import { Writable } from "node:stream";
+import type { Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import PDFDocument from "pdfkit";
 import type { NormalizedConversation } from "../model/ir.js";
 import { renderConversation, type RenderOptions } from "./blocks.js";
@@ -18,6 +19,9 @@ export async function renderToPdf(
 ): Promise<void> {
   const theme = makeTheme(opts.dark);
   const fonts = await loadFonts();
+  // PDFKit serializes this date when the stream ends. A malformed timestamp
+  // would otherwise fail after writing most of the document, including on stdout.
+  const endedAt = conv.endedAt ? Date.parse(conv.endedAt) : NaN;
 
   const doc = new PDFDocument({
     autoFirstPage: false,
@@ -29,7 +33,7 @@ export async function renderToPdf(
       Author: `jsonl-to-pdf (${conv.agent})`,
       Producer: "jsonl-to-pdf",
       Creator: "jsonl-to-pdf",
-      CreationDate: conv.endedAt ? new Date(conv.endedAt) : new Date(0),
+      CreationDate: new Date(Number.isFinite(endedAt) ? endedAt : 0),
     },
   });
   registerFonts(doc, fonts);
@@ -38,21 +42,10 @@ export async function renderToPdf(
     typeof opts.output === "string"
       ? opts.output === "-"
         ? process.stdout
-        : createWriteStream(opts.output)
+        : createWriteStream(opts.output, { flags: "wx", mode: 0o600 })
       : opts.output;
 
-  const target = stream as Writable;
-  const done = new Promise<void>((resolve, reject) => {
-    if (target === (process.stdout as unknown as Writable)) {
-      doc.on("end", () => resolve());
-    } else {
-      target.once("finish", () => resolve());
-      target.once("error", reject);
-    }
-    doc.on("error", reject);
-  });
-
-  doc.pipe(target, { end: target !== (process.stdout as unknown as Writable) });
+  const done = pipeline(doc, stream, { end: stream !== process.stdout });
 
   // Set background fill behaviour: PDFKit doesn't have page-bg by default.
   // We fill the page rect on each new page.
@@ -65,11 +58,13 @@ export async function renderToPdf(
   };
   doc.on("pageAdded", fillBg);
 
-  doc.addPage();
-  // After the first page is added, the listener fires and resets cursor.
-
-  renderConversation(doc, theme, conv, opts);
-
-  doc.end();
+  try {
+    doc.addPage();
+    renderConversation(doc, theme, conv, opts);
+    doc.end();
+  } catch (error) {
+    // Let pipeline close the stream before the staging directory is removed.
+    doc.emit("error", error);
+  }
   await done;
 }
