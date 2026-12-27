@@ -87,8 +87,10 @@ async function loadClaudeCode(
   const includeSubagents = opts.includeSubagents ?? true;
   const includeThinking = opts.includeThinking ?? true;
   const doRedact = opts.redact ?? false;
+  const scrub = (s: string) => doRedact && typeof s === "string" ? redact(s) : s;
 
   const sessionId = basename(filePath, ".jsonl");
+  const displayId = scrub(sessionId);
   const projectDir = dirname(filePath);
   const subagentsDir = join(projectDir, sessionId, "subagents");
 
@@ -101,7 +103,7 @@ async function loadClaudeCode(
   let startedAt: string | undefined;
   let endedAt: string | undefined;
 
-  const subagentBlocksByCallId = new Map<string, Block>();
+  const subagentByDescription = new Map<string, Block>();
 
   // Pre-resolve subagents (filesystem-based linkage). Match by description in
   // meta.json against tool_use input.description. If we can't match, queue
@@ -121,24 +123,23 @@ async function loadClaudeCode(
             agentType?: string;
             description?: string;
           };
-          agentType = meta.agentType;
-          description = meta.description;
+          if (typeof meta.agentType === "string") agentType = scrub(meta.agentType);
+          if (typeof meta.description === "string") description = meta.description;
         } catch {
           // ignore
         }
       }
       const subConv = await loadClaudeCode(subFile, opts);
-      if (!subConv.title && description) subConv.title = description;
+      const displayDescription = description && scrub(description);
+      if (!subConv.title && displayDescription) subConv.title = displayDescription;
       const block: Block = {
         kind: "subagent",
         conversation: subConv,
         agentType,
-        description,
+        description: displayDescription,
       };
-      // Best-effort match key: description (truncated)
-      if (description) {
-        subagentBlocksByCallId.set(`desc:${description}`, block);
-      }
+      // Only the lookup uses raw descriptions. Different secrets can mask to the same text.
+      if (description) subagentByDescription.set(description, block);
       unmatchedSubagents.push(block);
     }
   }
@@ -150,79 +151,82 @@ async function loadClaudeCode(
     if (line.value === null) continue;
     const v = line.value;
 
-    if (!cwd && v.cwd) cwd = v.cwd;
-    if (!gitBranch && v.gitBranch) gitBranch = v.gitBranch;
-    if (v.timestamp) {
-      if (!startedAt) startedAt = v.timestamp;
-      endedAt = v.timestamp;
+    if (!cwd && v.cwd) cwd = scrub(v.cwd);
+    if (!gitBranch && v.gitBranch) gitBranch = scrub(v.gitBranch);
+    const timestamp = v.timestamp && scrub(v.timestamp);
+    if (timestamp) {
+      if (!startedAt) startedAt = timestamp;
+      endedAt = timestamp;
     }
 
     if (v.type === "ai-title" && typeof v.aiTitle === "string") {
-      aiTitle = v.aiTitle;
+      aiTitle = scrub(v.aiTitle);
       continue;
     }
     if (v.type === "permission-mode" && v.permissionMode) {
       turns.push({
         role: "system",
-        blocks: [{ kind: "marker", label: "permission-mode", detail: v.permissionMode }],
-        timestamp: v.timestamp,
+        blocks: [{ kind: "marker", label: "permission-mode", detail: scrub(v.permissionMode) }],
+        timestamp,
       });
       continue;
     }
     if (v.type === "attachment" && v.attachment) {
       const a = v.attachment;
       const content = a.content;
-      const text =
+      const text = scrub(
         typeof content === "string"
           ? content
           : content
             ? JSON.stringify(content, null, 2)
-            : "";
+            : "",
+      );
       turns.push({
         role: "system",
         blocks: [
           {
             kind: "marker",
-            label: `attachment:${a.type ?? "unknown"}`,
+            label: `attachment:${scrub(a.type ?? "unknown")}`,
             detail: text.length > 200 ? text.slice(0, 200) + "…" : text,
           },
         ],
-        timestamp: v.timestamp,
+        timestamp,
       });
       continue;
     }
 
     const msg = v.message;
     if (!msg) continue;
+    const uuid = v.uuid && scrub(v.uuid);
 
     if (msg.role === "assistant") {
-      if (!model && msg.model) model = msg.model;
+      if (!model && msg.model) model = scrub(msg.model);
       const blocks: Block[] = [];
       if (Array.isArray(msg.content)) {
         for (const cb of msg.content) {
           if (cb.type === "text" && typeof cb.text === "string") {
-            const text = doRedact ? redact(cb.text) : cb.text;
+            const text = scrub(cb.text);
             if (text.trim()) blocks.push({ kind: "text", text });
           } else if (cb.type === "thinking" && typeof cb.thinking === "string") {
             if (includeThinking) {
-              const text = doRedact ? redact(cb.thinking) : cb.thinking;
+              const text = scrub(cb.thinking);
               if (text.trim()) blocks.push({ kind: "reasoning", text });
             }
           } else if (cb.type === "tool_use") {
-            const id = cb.id ?? "";
-            const name = cb.name ?? "tool";
+            const id = scrub(cb.id ?? "");
+            const name = scrub(cb.name ?? "tool");
             const input = doRedact ? redactDeep(cb.input) : cb.input;
             blocks.push({ kind: "toolCall", id, name, input });
             // Inline subagent if this is a Task/Agent call
             if (
               includeSubagents &&
               (name === "Task" || name === "Agent") &&
-              input &&
-              typeof input === "object"
+              cb.input &&
+              typeof cb.input === "object"
             ) {
-              const desc = (input as { description?: string }).description;
+              const desc = (cb.input as { description?: string }).description;
               if (desc) {
-                const sub = subagentBlocksByCallId.get(`desc:${desc}`);
+                const sub = subagentByDescription.get(desc);
                 if (sub) {
                   blocks.push(sub);
                   // mark as matched so we don't append later
@@ -234,17 +238,17 @@ async function loadClaudeCode(
           } else if (cb.type === "image" && cb.source?.data) {
             blocks.push({
               kind: "attachment",
-              mime: cb.source.media_type ?? "image/png",
+              mime: scrub(cb.source.media_type ?? "image/png"),
               data: cb.source.data,
             });
           }
         }
       } else if (typeof msg.content === "string" && msg.content.trim()) {
-        const text = doRedact ? redact(msg.content) : msg.content;
+        const text = scrub(msg.content);
         blocks.push({ kind: "text", text });
       }
       if (blocks.length > 0) {
-        turns.push({ role: "assistant", blocks, timestamp: v.timestamp, uuid: v.uuid });
+        turns.push({ role: "assistant", blocks, timestamp, uuid });
       }
       continue;
     }
@@ -259,26 +263,26 @@ async function loadClaudeCode(
             const out = stringifyToolResult(cb.content);
             blocks.push({
               kind: "toolResult",
-              toolCallId: cb.tool_use_id ?? "",
-              output: doRedact ? redact(out) : out,
+              toolCallId: scrub(cb.tool_use_id ?? ""),
+              output: scrub(out),
               isError: cb.is_error === true,
             });
           } else if (cb.type === "text" && typeof cb.text === "string") {
             if (cb.text.trim()) {
-              const text = doRedact ? redact(cb.text) : cb.text;
+              const text = scrub(cb.text);
               blocks.push({ kind: "text", text });
               if (!firstUserText && !v.isSidechain) firstUserText = text;
             }
           } else if (cb.type === "image" && cb.source?.data) {
             blocks.push({
               kind: "attachment",
-              mime: cb.source.media_type ?? "image/png",
+              mime: scrub(cb.source.media_type ?? "image/png"),
               data: cb.source.data,
             });
           }
         }
       } else if (typeof msg.content === "string" && msg.content.trim()) {
-        const text = doRedact ? redact(msg.content) : msg.content;
+        const text = scrub(msg.content);
         blocks.push({ kind: "text", text });
         if (!firstUserText && !v.isSidechain) firstUserText = text;
       }
@@ -286,8 +290,8 @@ async function loadClaudeCode(
         turns.push({
           role: isToolResult ? "system" : "user",
           blocks,
-          timestamp: v.timestamp,
-          uuid: v.uuid,
+          timestamp,
+          uuid,
         });
       }
       continue;
@@ -304,10 +308,10 @@ async function loadClaudeCode(
   }
 
   const title =
-    aiTitle ?? (firstUserText ? truncate(firstUserText, 100) : sessionId);
+    aiTitle ?? (firstUserText ? truncate(firstUserText, 100) : displayId);
 
   return {
-    id: sessionId,
+    id: displayId,
     title,
     agent: "claude-code",
     cwd,

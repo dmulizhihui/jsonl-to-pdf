@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { claudeCodeAdapter } from "../src/adapters/claude-code.js";
+import { deriveTitle } from "../src/discovery/sessions.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixturePath = join(here, "fixtures", "simple", "session.jsonl");
@@ -81,4 +84,58 @@ test("sub-agents excluded when includeSubagents=false", async () => {
     .flatMap((t) => t.blocks)
     .find((b) => b.kind === "subagent");
   assert.equal(sub, undefined);
+});
+
+test("redaction links each child by its original description and preserves colliding keys", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "j2pdf-link-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sub = join(dir, "parent", "subagents");
+  await mkdir(sub, { recursive: true });
+  const markers = ["One", "Two"].map((id) => "ghp_" + ("Synthetic" + id).repeat(2));
+  const calls = [];
+  for (const [i, marker] of markers.entries()) {
+    const description = "Inspect " + marker;
+    await writeFile(join(sub, i + ".meta.json"), JSON.stringify({ agentType: marker, description }));
+    await writeFile(join(sub, i + ".jsonl"), JSON.stringify({
+      type: "user", message: { role: "user", content: `Child ${i} ${marker}` },
+    }));
+    calls.push({ type: "tool_use", name: "Task", id: marker,
+      input: { description, [markers[0]]: "one", [markers[1]]: "two" } });
+  }
+  const path = join(dir, "parent.jsonl");
+  await writeFile(path, JSON.stringify({
+    type: "assistant", message: { role: "assistant", content: calls },
+  }));
+  const { turns } = await claudeCodeAdapter.load(path, { redact: true });
+  assert.equal(turns.length, 1);
+  const blocks = turns[0].blocks;
+  assert.deepEqual(blocks.map((b) => b.kind), ["toolCall", "subagent", "toolCall", "subagent"]);
+  assert.doesNotMatch(JSON.stringify(turns), /ghp_/);
+  const call = blocks[0];
+  assert.ok(call.kind === "toolCall");
+  assert.deepEqual(Object.values(call.input as object), ["Inspect [redacted:github-token]", "one", "two"]);
+  for (const i of [0, 1]) {
+    const child = blocks[i * 2 + 1];
+    assert.ok(child.kind === "subagent");
+    assert.equal(child.conversation.title, `Child ${i} [redacted:github-token]`);
+  }
+});
+
+test("redaction happens before shortening picker titles, fallback titles and attachment text", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "j2pdf-titles-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const marker = "ghp_" + "SyntheticMarker".repeat(4);
+  const path = join(dir, marker + ".jsonl");
+  const message = { role: "user", content: "x ".repeat(35) + marker };
+  await writeFile(path, [
+    { type: "user", uuid: marker, message },
+    { type: "permission-mode", permissionMode: marker },
+    { type: "attachment", attachment: { type: marker, content: "x ".repeat(95) + marker } },
+  ].map((line) => JSON.stringify(line)).join("\n"));
+  const picker = await deriveTitle(path, true);
+  const conv = await claudeCodeAdapter.load(path, { redact: true });
+  assert.match(picker.title!, /\[redac/);
+  assert.match(conv.title!, /\[redacted:github-token\]/);
+  assert.doesNotMatch(JSON.stringify([conv, picker]), /ghp_/);
+  assert.equal((await deriveTitle(path)).firstUserMessage, message.content);
 });

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import pc from "picocolors";
 import { listSessions, type SessionSummary } from "../discovery/sessions.js";
 import { ExitCode } from "../utils/exit.js";
+import { redact } from "../utils/redact.js";
 
 export interface PickResult {
   session: SessionSummary;
@@ -35,10 +36,11 @@ function formatRelative(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-export async function pickSession(): Promise<PickResult> {
+export async function pickSession(opts: { includeSubagents: boolean; redact: boolean }): Promise<PickResult> {
   intro(pc.bold(pc.cyan("jsonl-to-pdf")) + pc.dim(" — pick a session"));
 
-  const sessions = await listSessions({ withTitles: true });
+  const display = (s: string) => opts.redact ? redact(s) : s;
+  const sessions = await listSessions({ withTitles: true, redactTitles: opts.redact });
   if (sessions.length === 0) {
     cancel("No Claude Code sessions found at ~/.claude/projects/.");
     process.exit(ExitCode.FileNotFound);
@@ -59,7 +61,7 @@ export async function pickSession(): Promise<PickResult> {
       return bLatest - aLatest;
     })
     .map(([path, ss]) => ({
-      label: pc.cyan(displayPath(path)) + pc.dim(`  (${ss.length})`),
+      label: pc.cyan(display(displayPath(path))) + pc.dim(`  (${ss.length})`),
       value: path,
     }));
 
@@ -78,7 +80,7 @@ export async function pickSession(): Promise<PickResult> {
     message: "Session",
     options: projSessions.map((s) => ({
       label:
-        (s.title ? pc.bold(s.title) : pc.dim(s.sessionId.slice(0, 8))) +
+        (s.title ? pc.bold(s.title) : pc.dim(display(s.sessionId).slice(0, 8))) +
         pc.dim(`  · ${formatRelative(s.modifiedAt)} · ${formatSize(s.sizeBytes)}`),
       value: s.sessionId,
     })),
@@ -90,7 +92,7 @@ export async function pickSession(): Promise<PickResult> {
   }
   const session = projSessions.find((s) => s.sessionId === sessionChoice)!;
 
-  const sub = await confirm({
+  const sub = opts.includeSubagents && await confirm({
     message: "Include sub-agent conversations?",
     initialValue: true,
   });

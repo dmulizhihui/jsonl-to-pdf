@@ -6,6 +6,7 @@ import { renderToPdf } from "../render/pdf.js";
 import { writeExport } from "./output.js";
 import { ExitCode, fail } from "../utils/exit.js";
 import { log } from "../utils/log.js";
+import { redact } from "../utils/redact.js";
 import { pickSession } from "../interactive/picker.js";
 import { findCurrentSession } from "../discovery/sessions.js";
 
@@ -26,8 +27,9 @@ export const convertCommand = defineCommand({
       alias: "o",
       description: 'New PDF path. Existing files are preserved. Use "-" for stdout.',
     },
-    "no-subagents": {
+    subagents: {
       type: "boolean",
+      default: true,
       description: "Skip sub-agent conversations.",
     },
     "subagents-mode": {
@@ -38,8 +40,9 @@ export const convertCommand = defineCommand({
       type: "boolean",
       description: "Hide thinking blocks and trim long tool I/O.",
     },
-    "no-thinking": {
+    thinking: {
       type: "boolean",
+      default: true,
       description: "Hide assistant thinking blocks.",
     },
     dark: {
@@ -64,6 +67,14 @@ export const convertCommand = defineCommand({
     let filePath: string | undefined =
       typeof args.file === "string" ? args.file : undefined;
     let defaultName: string | undefined;
+    const doRedact = Boolean(args.redact);
+    const display = (s: string) => doRedact ? redact(s) : s;
+    const mode = args["subagents-mode"] ?? "inline";
+    if (mode !== "none" && mode !== "inline" && mode !== "appendix") {
+      fail(ExitCode.BadArgs, "Choose one --subagents-mode from inline, appendix or none.");
+    }
+    // citty parses --no-foo as foo=false. Exclude children before loading any files.
+    let includeSubagents = args.subagents === true && mode !== "none";
 
     if (args.output !== undefined && (typeof args.output !== "string" || !args.output)) {
       fail(ExitCode.BadArgs, 'Specify one output path or "-" for stdout.');
@@ -74,27 +85,27 @@ export const convertCommand = defineCommand({
       if (!cur) {
         fail(
           ExitCode.FileNotFound,
-          `No Claude Code session found for this cwd (${process.cwd()}). ` +
+          `No Claude Code session found for this cwd (${display(process.cwd())}). ` +
             `Run from inside a directory where a session has been recorded.`,
         );
       }
       filePath = cur.filePath;
-      log.dim(`  → current session: ${cur.sessionId}`);
+      log.dim(`  → current session: ${display(cur.sessionId)}`);
     }
 
     if (!filePath) {
       if (args.output === "-") {
         fail(ExitCode.BadArgs, "Provide an input file or --current when writing a PDF to stdout.");
       }
-      const { session, includeSubagents } = await pickSession();
-      filePath = session.filePath;
-      defaultName = sanitizeFilename(session.title ?? session.sessionId);
-      if (!includeSubagents) (args as Record<string, unknown>)["no-subagents"] = true;
+      const picked = await pickSession({ includeSubagents, redact: doRedact });
+      filePath = picked.session.filePath;
+      includeSubagents = picked.includeSubagents;
+      defaultName = sanitizeFilename(display(picked.session.title ?? picked.session.sessionId));
     }
 
     const abs = resolve(filePath);
     if (!existsSync(abs)) {
-      fail(ExitCode.FileNotFound, `File not found: ${abs}`);
+      fail(ExitCode.FileNotFound, `File not found: ${display(abs)}`);
     }
 
     const adapter = args.agent
@@ -107,28 +118,21 @@ export const convertCommand = defineCommand({
       );
     }
 
-    const compact = args.compact === true;
-    const includeThinking = args["no-thinking"] !== true && !compact;
-    const includeSubagents = args["no-subagents"] !== true;
-    const subagentsMode = ((): "inline" | "appendix" | "none" => {
-      if (!includeSubagents) return "none";
-      const m = args["subagents-mode"];
-      if (m === "appendix" || m === "none" || m === "inline") return m;
-      return "inline";
-    })();
+    const compact = Boolean(args.compact);
+    const includeThinking = args.thinking === true && !compact;
 
-    log.info(`Parsing ${basename(abs)} (${adapter.id})…`);
+    log.info(`Parsing ${display(basename(abs))} (${adapter.id})…`);
     const conv = await adapter.load(abs, {
       includeSubagents,
       includeThinking,
-      redact: args.redact === true,
+      redact: doRedact,
     });
     log.dim(`  → ${conv.turns.length} turns, ${conv.title ?? conv.id}`);
 
     const render = (output: string) => renderToPdf(conv, {
       compact,
       includeThinking,
-      subagentMode: subagentsMode,
+      subagentMode: includeSubagents ? mode : "none",
       dark: args.dark === true,
       output,
     });
@@ -143,11 +147,11 @@ export const convertCommand = defineCommand({
     log.info("Rendering PDF…");
     const out = await writeExport(args.output, title, render).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "EEXIST") {
-        fail(ExitCode.BadArgs, `File already exists: ${args.output}. Choose a new output path.`);
+        fail(ExitCode.BadArgs, `File already exists: ${display(args.output ?? title)}. Choose a new output path.`);
       }
       throw error;
     });
-    log.success(`Wrote ${out}`);
+    log.success(`Wrote ${display(out)}`);
     process.stdout.write(`${resolve(out)}\n`);
   },
 });

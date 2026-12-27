@@ -72,11 +72,11 @@ jsonl-to-pdf list
 |---|---|
 | `-o, --output <path>` | Choose a new file, or use `-` to pipe the PDF to stdout with a file or `--current`. An existing path returns an error. |
 | `--no-subagents` | Skip the conversations of any sub-agents the main agent spawned. |
-| `--subagents-mode appendix` | Render sub-agents as an appendix instead of inline. |
+| `--subagents-mode <mode>` | Render sub-agents inline (default), in an `appendix`, or omit them with `none`. |
 | `--compact` | Hide thinking blocks and trim long tool I/O to ~30 lines. |
 | `--no-thinking` | Hide assistant *thinking* blocks only. |
 | `--dark` | Dark theme. Looks great on a screen, less great on paper. |
-| `--redact` | Strip AWS keys, GitHub tokens, OpenAI/Anthropic keys, `Bearer` headers, private keys. |
+| `--redact` | Mask recognized patterns for AWS keys, GitHub tokens, OpenAI/Anthropic keys, `Bearer` headers, Slack tokens and private keys. |
 | `--agent <id>` | Force the adapter (default: auto-detect). |
 
 Run `jsonl-to-pdf --help` for the full list.
@@ -88,7 +88,7 @@ Run `jsonl-to-pdf --help` for the full list.
 - **Archive.** Conversations get rotated and forgotten. A PDF survives.
 - **Share.** Drop one in a doc, attach to a PR, send a teammate the receipts.
 - **Review.** Read your AI work the way you read code review — at a desk, on a flight, on paper.
-- **Audit.** A signed, deterministic export of what was actually said and run.
+- **Audit.** Review what the conversation log records about messages, tool calls and results.
 - **Learn.** Hand juniors a real session as study material instead of a generic tutorial.
 
 ---
@@ -104,7 +104,7 @@ Out of the box, `jsonl-to-pdf` keeps the **full fidelity** of the session:
 - Image attachments, embedded inline
 - **Sub-agents** — when the main agent spawned a `Task`/`Agent`, that whole sub-conversation is rendered nested at the right place. Recursive. Sub-agents that spawn sub-agents work too.
 
-If full fidelity is too much for the medium (say, you're sharing it externally), `--compact` shrinks it to the essentials and `--redact` strips the obvious secrets.
+For a shorter export, `--compact` hides thinking blocks and trims long tool input and output. Use `--no-subagents` to omit nested conversations. The parent session still includes its own prompts, tool calls and results, which can repeat information from a child.
 
 ---
 
@@ -132,10 +132,12 @@ jsonl-to-pdf list --json |
 jsonl-to-pdf convert session.jsonl -o - | lp
 ```
 
-**Share without leaking secrets.**
+**Prepare a copy for review before sharing.**
 ```bash
-jsonl-to-pdf convert session.jsonl --redact --compact
+jsonl-to-pdf convert session.jsonl --redact --compact --no-subagents -o review.pdf
 ```
+
+`--redact` masks recognized patterns in text, including titles, metadata and generated filenames. It can miss secrets, personal details and paths. It leaves images and your chosen output path unchanged. Review the PDF, its document properties and filename before sending it to anyone.
 
 ---
 
