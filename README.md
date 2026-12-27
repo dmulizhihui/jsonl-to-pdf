@@ -76,7 +76,7 @@ jsonl-to-pdf list
 
 | Flag | What it does |
 |---|---|
-| `-o, --output <path>` | Output file (default: `<title>.pdf`). Use `-` to write to stdout. |
+| `-o, --output <path>` | Choose a new file, or use `-` to pipe the PDF to stdout with a file or `--current`. An existing path returns an error. |
 | `--no-subagents` | Skip the conversations of any sub-agents the main agent spawned. |
 | `--subagents-mode appendix` | Render sub-agents as an appendix instead of inline. |
 | `--compact` | Hide thinking blocks and trim long tool I/O to ~30 lines. |
@@ -117,10 +117,13 @@ If full fidelity is too much for the medium (say, you're sharing it externally),
 ## Recipes
 
 **Batch convert your last week.**
+
+With no `-o`, each export prints its absolute path. Repeated titles get separate files such as `Review.pdf`, `Review-2.pdf` and `Review-3.pdf`.
+
 ```bash
 jsonl-to-pdf list --json |
   jq -r '.[] | select(.modifiedAt > "2026-04-22") | .filePath' |
-  while read f; do jsonl-to-pdf convert "$f"; done
+  while IFS= read -r f; do jsonl-to-pdf convert "$f" || exit 1; done
 ```
 
 **Attach as a CI artifact.**

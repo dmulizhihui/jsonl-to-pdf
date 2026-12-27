@@ -11,7 +11,15 @@ import { log } from "./utils/log.js";
 const KNOWN = new Set(["convert", "list", "--help", "-h", "--version", "-v"]);
 const argv = process.argv.slice(2);
 if (argv.length === 0 || !KNOWN.has(argv[0])) {
-  process.argv.splice(2, 0, "convert");
+  argv.unshift("convert");
+}
+
+// citty treats a standalone dash after a string option as another flag.
+// Preserve the documented stdout destination without touching positional arguments.
+for (let i = 1; i < argv.length && argv[i] !== "--"; i++) {
+  if ((argv[i] === "-o" || argv[i] === "--output") && argv[i + 1] === "-") {
+    argv.splice(i, 2, "--output=-");
+  }
 }
 
 const main = defineCommand({
@@ -32,7 +40,7 @@ process.on("SIGINT", () => {
   process.exit(ExitCode.Sigint);
 });
 
-runMain(main).catch((err: unknown) => {
+runMain(main, { rawArgs: argv }).catch((err: unknown) => {
   if (err instanceof Error) {
     log.error(err.message);
     if (process.env.DEBUG) process.stderr.write(`${err.stack}\n`);
